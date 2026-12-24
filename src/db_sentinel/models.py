@@ -36,3 +36,14 @@ class PlanAnalysisReport:
     def needs_attention(self) -> bool:
         """Returns True if the query exhibits sequential scan bottlenecks or stale statistics."""
         return bool(self.seq_scans or self.stats_drift_nodes or self.cache_hit_ratio < 0.90)
+
+@dataclass(frozen=True)
+class WorkloadEvaluationResult:
+    """Result of jointly evaluating multiple candidate virtual indexes in HypoPG."""
+    candidate_ddls: list[str]
+    total_queries: int
+    total_weight: int
+    baseline_weighted_cost: float
+    after_weighted_cost: float
+    cost_reduction_pct: float
+    per_query: list[dict[str, float | int | str]]

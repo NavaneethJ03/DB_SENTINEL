@@ -2,6 +2,8 @@ import json
 from typing import Any
 import asyncpg
 from db_sentinel.agent import DatabaseToolbox
+from db_sentinel.models import WorkloadEvaluationResult
+from db_sentinel.verifier import validate_safe_index_ddl
 
 
 DEFAULT_SANDBOX_DSN = "postgresql://ai_reader:readonly_pass@localhost:5433/ecommerce_bench"
@@ -87,6 +89,89 @@ class PostgresHypoPGAdapter:
                 await conn.execute("SELECT hypopg_reset();")
 
         return json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+
+    async def evaluate_workload(
+        self,
+        queries: list[tuple[str, int]],
+        candidate_ddls: list[str],
+    ) -> WorkloadEvaluationResult:
+        """
+        Jointly evaluates a set of candidate CREATE INDEX DDLs against a weighted
+        multi-query workload using HypoPG in-memory virtual indexes.
+        """
+        if not queries:
+            return WorkloadEvaluationResult(
+                candidate_ddls=candidate_ddls,
+                total_queries=0,
+                total_weight=0,
+                baseline_weighted_cost=0.0,
+                after_weighted_cost=0.0,
+                cost_reduction_pct=0.0,
+                per_query=[],
+            )
+
+        safe_ddls = [validate_safe_index_ddl(ddl).rstrip(";") for ddl in candidate_ddls]
+
+        async with self._pool.acquire() as conn:
+            await conn.execute("SELECT hypopg_reset();")
+            try:
+                baseline_costs: list[float] = []
+                for sql_query, _ in queries:
+                    cleaned_sql = sql_query.strip().rstrip(";")
+                    raw_json = await conn.fetchval(f"EXPLAIN (FORMAT JSON, COSTS) {cleaned_sql};")
+                    plan = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+                    baseline_costs.append(float(plan[0]["Plan"].get("Total Cost", 0.0)))
+
+                for ddl in safe_ddls:
+                    await conn.fetch("SELECT * FROM hypopg_create_index($1);", ddl)
+
+                per_query: list[dict[str, float | int | str]] = []
+                baseline_weighted = 0.0
+                after_weighted = 0.0
+                total_weight = 0
+
+                for (sql_query, freq), before_cost in zip(queries, baseline_costs):
+                    cleaned_sql = sql_query.strip().rstrip(";")
+                    raw_json = await conn.fetchval(f"EXPLAIN (FORMAT JSON, COSTS) {cleaned_sql};")
+                    plan = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+                    after_cost = float(plan[0]["Plan"].get("Total Cost", 0.0))
+
+                    baseline_weighted += before_cost * freq
+                    after_weighted += after_cost * freq
+                    total_weight += freq
+
+                    delta_pct = (
+                        round(((before_cost - after_cost) / before_cost) * 100.0, 2)
+                        if before_cost > 0.0
+                        else 0.0
+                    )
+                    per_query.append(
+                        {
+                            "sql": sql_query,
+                            "frequency": freq,
+                            "before_cost": round(before_cost, 2),
+                            "after_cost": round(after_cost, 2),
+                            "reduction_pct": delta_pct,
+                        }
+                    )
+
+                total_reduction_pct = (
+                    round(((baseline_weighted - after_weighted) / baseline_weighted) * 100.0, 2)
+                    if baseline_weighted > 0.0
+                    else 0.0
+                )
+
+                return WorkloadEvaluationResult(
+                    candidate_ddls=safe_ddls,
+                    total_queries=len(queries),
+                    total_weight=total_weight,
+                    baseline_weighted_cost=round(baseline_weighted, 2),
+                    after_weighted_cost=round(after_weighted, 2),
+                    cost_reduction_pct=total_reduction_pct,
+                    per_query=per_query,
+                )
+            finally:
+                await conn.execute("SELECT hypopg_reset();")
 
     def as_toolbox(self) -> DatabaseToolbox:
         """Wraps this adapter into the protocol-typed DatabaseToolbox expected by DBSentinelAgent."""
