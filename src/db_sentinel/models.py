@@ -30,6 +30,7 @@ class PlanAnalysisReport:
     cache_hit_ratio: float
     seq_scans: list[SeqScanFinding] = field(default_factory=list)
     stats_drift_nodes: list[StatsDriftFinding] = field(default_factory=list)
+    total_cost: float = 0.0
 
     @property
     def needs_attention(self) -> bool:

@@ -20,7 +20,8 @@ def analyze_explain_plan(
 ) -> PlanAnalysisReport:
     """
     Recursively inspects a PostgreSQL EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) tree
-    and extracts execution bottlenecks, stale planner statistics, and buffer cache ratios.
+    and extracts execution bottlenecks, stale planner statistics, buffer cache ratios,
+    and root planner Total Cost.
     """
     if not explain_payload or not isinstance(explain_payload, list):
         raise PlanParseError("EXPLAIN payload must be a non-empty list of plan objects.")
@@ -32,6 +33,7 @@ def analyze_explain_plan(
 
     execution_time_ms = float(top_entry.get("Execution Time", 0.0))
     planning_time_ms = float(top_entry.get("Planning Time", 0.0))
+    total_cost = float(root_plan.get("Total Cost", 0.0))
 
     seq_scans: list[SeqScanFinding] = []
     stats_drift_nodes: list[StatsDriftFinding] = []
@@ -95,4 +97,5 @@ def analyze_explain_plan(
         cache_hit_ratio=cache_hit_ratio,
         seq_scans=seq_scans,
         stats_drift_nodes=stats_drift_nodes,
+        total_cost=total_cost,
     )
