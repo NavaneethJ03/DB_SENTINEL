@@ -73,3 +73,26 @@ def test_detects_seq_scan_stats_drift_and_low_cache_hit():
 def test_invalid_payload_raises_plan_parse_error(bad_payload):
     with pytest.raises(PlanParseError):
         analyze_explain_plan(bad_payload)
+        
+def test_detects_seq_scan_when_rows_removed_by_filter_exceeds_threshold():
+    plan = [
+        {
+            "Planning Time": 0.2,
+            "Execution Time": 31.6,
+            "Plan": {
+                "Node Type": "Seq Scan",
+                "Relation Name": "orders",
+                "Filter": "(customer_id = 42)",
+                "Plan Rows": 20,
+                "Actual Rows": 20,
+                "Rows Removed by Filter": 99980,
+                "Shared Hit Blocks": 900,
+                "Shared Read Blocks": 0,
+            },
+        }
+    ]
+    report = analyze_explain_plan(plan)
+
+    assert len(report.seq_scans) == 1
+    assert report.seq_scans[0].table_name == "orders"
+    assert report.needs_attention is True

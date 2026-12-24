@@ -48,11 +48,13 @@ def analyze_explain_plan(
         buffer_totals["reads"] += int(node.get("Shared Read Blocks", 0))
 
         # 2. Detect large Sequential Scans (high-probability missing index candidates)
-        if node_type == "Seq Scan" and relation_name and actual_rows >= min_seq_scan_rows:
+        rows_removed = int(node.get("Rows Removed by Filter", 0) or 0)
+        rows_scanned = actual_rows + rows_removed
+        if node_type == "Seq Scan" and relation_name and rows_scanned >= min_seq_scan_rows:
             seq_scans.append(
                 SeqScanFinding(
                     table_name=str(relation_name),
-                    actual_rows=actual_rows,
+                    actual_rows=rows_scanned,
                     filter_condition=node.get("Filter"),
                 )
             )
